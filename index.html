@@ -1,7 +1,7 @@
 <!doctype html><html lang="zh-CN"><head>
 <meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name=referrer content=no-referrer><meta name=robots content="noindex,nofollow,noarchive">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none';frame-src 'self' blob:;script-src 'unsafe-inline';img-src data: blob:;style-src 'unsafe-inline';connect-src 'none';form-action 'none';base-uri 'none';object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';frame-src 'self' blob:;script-src 'unsafe-inline';img-src data: blob:;style-src 'unsafe-inline';connect-src https://*.local:18800 http://*.local:18799;form-action 'none';base-uri 'none';object-src 'none'">
 <title>数学 · 今日练习</title><style>body{margin:0;background:#f4f5ef;color:#143935;font:19px/1.7 system-ui}main{max-width:490px;margin:16vh auto;padding:32px}iframe{display:block;border:0;width:100%;height:100dvh;position:fixed;inset:0}#err{background:#fff3bc;color:#504300;position:fixed;bottom:0;z-index:1}</style></head>
 <body><main><h1>数学 · 今日练习</h1><p id=m>正在打开本次练习…</p></main><div id=err role=status></div>
 <script>
@@ -9,7 +9,135 @@
 (async()=>{
  const m=document.querySelector('#m'), box=document.querySelector('#err');
  const key=location.hash.slice(1);
- if(!/^[a-f0-9]{64}$/.test(key)){m.textContent="请使用收到的完整专用链接打开这份练习。";return}
+ /*family-start*/async function household(fragment,msg,banner){
+ const encode=s=>new TextEncoder().encode(s),decode=b=>new TextDecoder().decode(b),random=n=>crypto.getRandomValues(new Uint8Array(n));
+ function b64(data){let s='';for(let i=0;i<data.length;i+=8192)s+=String.fromCharCode(...data.subarray(i,i+8192));return btoa(s).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')}
+ function raw(s){return Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),x=>x.charCodeAt(0))}
+ const aes=b=>crypto.subtle.importKey('raw',b,'AES-GCM',false,['encrypt','decrypt']);
+ async function seal(key,aad,value){
+   const iv=random(12),data=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encode(aad)},key,encode(JSON.stringify(value)));
+   const out=new Uint8Array(12+data.byteLength);out.set(iv);out.set(new Uint8Array(data),12);return b64(out)
+ }
+ async function unlock(key,aad,blob){
+   const v=raw(blob);
+   return JSON.parse(decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:v.subarray(0,12),additionalData:encode(aad)},key,v.subarray(12))))
+ }
+ const pairing=fragment.startsWith('join.');
+ history.replaceState(null,'',location.pathname+'#home');
+ let endpoint='';
+ async function call(device,obj){
+   const {id,key,host}=device;
+   if(!/^[a-z0-9-]{1,63}\.local$/.test(host))throw Error();
+   const nonce=b64(random(16)),body=id+'.'+await seal(key,'in:'+id,{...obj,nonce});
+   for(const path of [...new Set([endpoint,'https://'+host+':18800/v1','http://'+host+':18799/v1'])]){
+     if(!path)continue;
+     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6500);
+     try{
+       const res=await fetch(path,{method:'POST',mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',headers:{'Content-Type':'application/octet-stream'},body,signal:controller.signal});
+       if(!res.ok)continue;
+       const data=await unlock(key,'out:'+id+':'+nonce,await res.text());
+       endpoint=path;return data
+     }catch{}finally{clearTimeout(timer)}
+   }
+   throw Error('network')
+ }
+ const db=await new Promise((ok,bad)=>{let r=indexedDB.open('practice-b-family-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('device');r.onsuccess=()=>ok(r.result);r.onerror=()=>bad()});
+ const kv=(id,value)=>new Promise((ok,bad)=>{
+   const tx=db.transaction('device',value===undefined?'readonly':'readwrite'),st=tx.objectStore('device');
+   const req=value===undefined?st.get(id):st.put(value,id);
+   tx.oncomplete=()=>ok(req.result);tx.onabort=tx.onerror=()=>bad()
+ });
+ if(pairing){
+   const [,id,seed,label]=fragment.split('.'),host=label+'.local';
+   if(!id||!seed||!host||!/^join\.[a-zA-Z0-9_-]{22}\.[a-zA-Z0-9_-]{43}\.[a-z0-9-]+\.local$/.test(fragment))throw Error();
+   msg.textContent='正在连接家里的电脑，请允许访问本地网络。';
+   const fresh=random(32),device={id,host,key:await aes(fresh)};
+   const result=await call({id,key:await aes(raw(seed)),host},{register:b64(fresh)});
+   if(!result.paired)throw Error();
+   await kv('device',device)
+ }
+ const device=await kv('device');
+ if(!device){msg.textContent='首次使用，请在家里打开 Mac 上的家庭连接页，用这台设备扫码绑定。分享练习请使用原分享链接。';return}
+ const {id,key}=device;
+ const cache=async k=>{const data=await kv(id+k);return data?unlock(key,'cache:'+id+k,data):null};
+ const put=async(k,v)=>kv(id+k,await seal(key,'cache:'+id+k,v));
+ const say=t=>{banner.textContent=t};
+ let sheet=await cache('sheet'),connected=false;
+ msg.textContent='正在核对今天的学习单…';
+ try{
+   const v=await call(device,{current:sheet?.sha||''});
+   if(v.html){
+     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encode(v.html))),n=>n.toString(16).padStart(2,'0')).join('');
+     if(v.sha!==hash||v.binding.html_sha256!==hash)throw Error();
+     await put('sheet',v);sheet=v
+   }
+   connected=sheet&&v.sha===sheet.sha
+ }catch{}
+ if(!sheet){msg.textContent='尚未连上家庭电脑。请在原家庭 Wi‑Fi 下唤醒 Mac，允许本地网络访问后刷新。';return}
+ const {html,binding,ids,sha}=sheet;
+ const old=await cache('pending')||{};
+ let saved=await cache('state:'+sha),chain=Promise.resolve(),busy=false,timer,repeat=false;
+ let persists=Promise.resolve();function persist(){const value=structuredClone(pending);persists=persists.catch(()=>{}).then(()=>put('pending',value));return persists}
+ let last=await cache('ack:'+sha)||saved?.sent||'',pending=old;
+ function queue(wait=260){clearTimeout(timer);timer=setTimeout(sync,wait)}
+ function status(){
+   let remains=Object.keys(pending);
+   if(remains.some(k=>pending[k].reason==='conflict'))say('同题有不同记录，已保留在本机，待家长核对');
+   else if(remains.some(k=>pending[k].reason==='edition'))say('有旧版记录待核，未覆盖新单');
+   else if(remains.length)say('已存本机 · 待家庭电脑接收');
+   else say(connected?'家庭模式 · '+(last?'已回收':'已连接'):'离线 · 上次保存的题版，重开可查新单')
+ }
+ async function sync(){
+   if(busy){repeat=true;return}
+   busy=true;
+   try{
+     for(const k of Object.keys(pending)){
+       const cur=pending[k];if(!cur||cur.reason)continue;
+       const verified=await call(device,{current:sha});
+       if(!verified.sha)throw Error();
+       const out=await call(device,{packet:cur.packet});
+       if(pending[k]!==cur)continue;
+       if(out.saved){if(k===sha)last=JSON.stringify(cur.packet.logs);delete pending[k]}
+       else cur.reason=out.reason||'edition';
+       connected=true;await persist();if(k===sha&&out.saved)await put('ack:'+sha,last)
+     }
+   }catch{connected=false;queue(30000)}
+   finally{busy=false;status();if(repeat){repeat=false;queue()}}
+ }
+ const frame=document.createElement('iframe');frame.sandbox='allow-scripts allow-downloads';frame.title='家庭数学练习';
+ frame.style.height='calc(100dvh - 28px)';banner.style='font-size:13px;line-height:28px;padding:0 8px;background:#e0f0eb;right:0;left:0;text-align:center';
+ window.addEventListener('message',e=>{
+   if(e.source!==frame.contentWindow||e.origin!=='null'||typeof e.data!=='string'||e.data.length>500000)return;
+   chain=chain.then(async()=>{
+     const state=JSON.parse(e.data),logs={};
+     if(state.version!==binding.material_version)throw Error();
+     for(const [i,r] of Object.entries(state.records||{})){
+        if(r.id!==ids[i])throw Error();
+        if(r.log?.length)logs[i]=r.log
+     }
+     const encoded=JSON.stringify(logs);
+     if(Object.keys(logs).length&&last!==encoded){
+        if(JSON.stringify(pending[sha]?.packet.logs)!==encoded){
+          pending[sha]={packet:{binding,logs}};await persist();status()
+        }
+        queue()
+     }
+     await put('state:'+sha,{data:e.data,sent:last})
+   }).catch(()=>say('本机暂时无法保存，请保留本页'))
+ });
+ const shim='<script>const sessionStore={getItem(){return '+JSON.stringify(saved?.data||null).replaceAll('<','\\u003c')+'},setItem(k,v){parent.postMessage(v,"*")}};<\/script>';
+ frame.srcdoc=html.replaceAll('localStorage.','sessionStore.').replace('<script>',()=>shim+'<script>');
+ document.querySelector('main').replaceWith(frame);
+ for(const ev of ['online','pageshow','focus'])addEventListener(ev,()=>queue());
+ document.addEventListener('visibilitychange',()=>queue(0));status();queue()
+}
+
+ if(key==='home'||key.startsWith('join.')){
+    try{await household(key,m,box)}catch{m.textContent='家庭连接没有完成。请在原家庭网络下，重新从 Mac 扫码绑定，允许本地网络访问。'}
+    return
+ }
+ /*family-end*/
+ if(!/^[a-f0-9]{64}$/.test(key)){m.textContent="分享练习请使用收到的完整链接。";const a=document.createElement("a");a.textContent="已绑定设备进入家庭练习";a.href="#home";a.onclick=()=>setTimeout(()=>location.reload(),0);m.after(a);return}
  const unpack=x=>Uint8Array.from(atob(x),c=>c.charCodeAt(0));
  const b64=u=>{let s='';for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode(...u.subarray(i,i+8192));return btoa(s)};
  const text=u=>new TextDecoder().decode(u);
